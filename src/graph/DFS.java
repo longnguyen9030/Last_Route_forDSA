@@ -51,14 +51,28 @@ public class DFS {
         return reachableNodes(graph, from).contains(to);
     }
 
-    // Bước đệ quy: đánh dấu node hiện tại rồi đi sâu vào từng hàng xóm chưa thăm.
+    /**
+     * Ghi lại từng bước của DFS quay lui tìm route ít zombie nhất (cùng thuật toán với
+     * {@code RoutePlanner} LOWEST_ZOMBIES): VISIT khi push node vào stack, BACKTRACK khi pop,
+     * FOUND ở cuối với container = route tốt nhất. Xấu nhất là hàm mũ, chỉ dùng cho bản đồ nhỏ.
+     *
+     * @return trace; {@code getResult()} giống hệt {@code RoutePlanner.plan(..., LOWEST_ZOMBIES)}
+     */
+    public static SearchTrace traceLowestZombies(Graph graph, String from, String to) {
+        SearchTrace.Recorder recorder = new SearchTrace.Recorder();
+        if (graph == null || from == null || to == null
+                || graph.getNode(from) == null || graph.getNode(to) == null) {
+            recorder.record(SearchStep.Kind.FOUND, null, List.of());
+            return recorder.build(RouteResult.notFound());
+        }
+        RouteResult result = RoutePlanner.planLowestZombies(graph, from, to, recorder);
+        return recorder.build(result);
+    }
+
+    /** Bước đệ quy: đánh dấu node hiện tại rồi đi sâu vào từng hàng xóm chưa thăm. */
     private static void visit(Graph graph, String current, Set<String> visited) {
         visited.add(current);
-        List<Edge> neighbors = graph.getNeighbors(current);
-        if (neighbors == null) {
-            return;
-        }
-        for (Edge edge : neighbors) {
+        for (Edge edge : graph.getNeighbors(current)) {
             if (!edge.getStatus().isPassable()) {
                 continue; // road BLOCKED: không đi được
             }

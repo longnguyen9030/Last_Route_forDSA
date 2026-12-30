@@ -2,6 +2,8 @@ package combat;
 
 import model.Zombie;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -20,6 +22,7 @@ import java.util.Objects;
  * ({@code ZombieAI.Config.normal()}, {@code NoiseSystem.Config.normal()},
  * {@code WaveManager.Config.normal()}). Muốn chỉnh NORMAL thì sửa giá trị trong các Config đó;
  * muốn độ khó khác thì dựng ba hệ thống với Config riêng rồi dùng constructor 3 tham số.
+ * Muốn dùng hồ sơ theo màn: {@code new CombatEngine(CombatProfile.forLevel(n))}.
  *
  * <p>Quy ước đơn vị: khoảng cách tính theo "mét" game, tốc độ là mét/giây,
  * hồi chiêu của zombie tính bằng giây, còn deltaMs và các bộ đếm nội bộ tính bằng ms.
@@ -39,6 +42,12 @@ public class CombatEngine {
     private static final double BOMB_RADIUS = 8.0;
     private static final int BOMB_MAX_DAMAGE = 150;
     private static final int BOMB_MIN_DAMAGE = 60;
+    /** Nhanh hơn WALKER và TANK, chậm hơn RUNNER: lùi không thoát được RUNNER. */
+    private static final double MOVE_SPEED = 2.0;
+    /** Chỉ tiến tối đa chừng này và chỉ lùi về tới chỗ xuất phát, nên không thể vừa lùi vừa bắn mãi. */
+    private static final double MAX_ADVANCE = 8.0;
+    /** Không bước xuyên qua zombie. */
+    private static final double MIN_ZOMBIE_GAP = 1.0;
     private static final int MEDKIT_HEAL = 40;
     private static final long SERUM_DURATION_MS = 10_000L;
     private static final double SERUM_DAMAGE_MULTIPLIER = 0.5;
@@ -61,6 +70,21 @@ public class CombatEngine {
         this.zombieAI = Objects.requireNonNull(zombieAI, "zombieAI");
         this.noiseSystem = Objects.requireNonNull(noiseSystem, "noiseSystem");
         this.waveManager = Objects.requireNonNull(waveManager, "waveManager");
+    }
+
+    /** Dùng Config NORMAL của cả ba hệ thống, riêng ZombieAI và WaveManager theo profile. */
+    public CombatEngine(CombatProfile profile) {
+        this(new ZombieAI(profile), new NoiseSystem(), new WaveManager(profile));
+    }
+
+    /** Profile đang dùng của WaveManager (NORMAL nếu dựng bằng constructor cũ). */
+    public CombatProfile getProfile() {
+        return waveManager.getProfile();
+    }
+
+    /** Trận theo profile hiện tại có boss hay không (chưa có logic sinh boss). */
+    public boolean hasBoss() {
+        return waveManager.getProfile().hasBoss();
     }
 
     // =====================================================================
@@ -163,6 +187,71 @@ public class CombatEngine {
         return snapshot(encounter);
     }
 
+    /** Giá trị truyền vào {@link #setAim} khi dưới tâm ngắm không có zombie nào. */
+    public static final int NO_ZOMBIE = -1;
+
+    /**
+     * Chuyển trận sang chế độ tự ngắm: súng chỉ bắn trúng zombie có id này.
+     * Trận chưa gọi hàm này lần nào thì súng tự chọn con gần nhất như trước.
+     *
+     * @param zombieId id zombie dưới tâm ngắm, hoặc {@link #NO_ZOMBIE}
+     */
+    public void setAim(CombatEncounter encounter, int zombieId) {
+        Objects.requireNonNull(encounter, "encounter").setManualAim(true);
+        encounter.setAimedZombieId(zombieId);
+    }
+
+    /**
+     * Zombie sẽ trúng đạn nếu bắn ngay bây giờ. Chỉ đọc, dùng để UI chỉ đúng mục tiêu.
+     * O(số zombie trên sân).
+     *
+     * @return bản sao của zombie, {@code null} nếu không có mục tiêu
+     */
+    public Zombie findShootTarget(CombatEncounter encounter) {
+        return copyOrNull(shootTarget(Objects.requireNonNull(encounter, "encounter")));
+    }
+
+    /** Bản sao của zombie còn sống gần nhất (cũng là tâm nổ của bom), {@code null} nếu sân trống. */
+    public Zombie findNearestZombie(CombatEncounter encounter) {
+        return copyOrNull(nearestAlive(Objects.requireNonNull(encounter, "encounter"), Double.MAX_VALUE));
+    }
+
+    /**
+     * Zombie sẽ trúng dao nếu chém ngay bây giờ: con dưới tâm ngắm nếu đã vào
+     * {@link #getKnifeRange()}, không thì con gần nhất trong tầm đó.
+     *
+     * @return bản sao của zombie, {@code null} nếu chưa con nào vào tầm dao
+     */
+    public Zombie findKnifeTarget(CombatEncounter encounter) {
+        return copyOrNull(knifeTarget(Objects.requireNonNull(encounter, "encounter")));
+    }
+
+    /**
+     * Đặt hướng bước của người chơi: 1 tiến, -1 lùi, 0 đứng yên. Việc di chuyển diễn ra trong
+     * {@link #tick}, nên đứng yên khi đang pause.
+     */
+    public void setMoveDirection(CombatEncounter encounter, int direction) {
+        Objects.requireNonNull(encounter, "encounter").setMoveDirection(direction);
+    }
+
+    /** Số mét tối đa người chơi tiến được so với chỗ xuất phát. */
+    public double getMaxAdvance() {
+        return MAX_ADVANCE;
+    }
+
+    public int getShootDamage() {
+        return SHOOT_DAMAGE;
+    }
+
+    public int getKnifeDamage() {
+        return KNIFE_DAMAGE;
+    }
+
+    /** Tầm dao tính bằng mét game. */
+    public double getKnifeRange() {
+        return KNIFE_RANGE;
+    }
+
     /**
      * Đóng gói kết quả cuối cùng của trận.
      *
@@ -196,6 +285,7 @@ public class CombatEngine {
         e.setKnifeCooldownMs(e.getKnifeCooldownMs() - stepMs);
         e.setBombCooldownMs(e.getBombCooldownMs() - stepMs);
 
+        movePlayer(e, stepMs);
         noiseSystem.update(e, stepMs);
         waveManager.update(e, stepMs, noiseSystem);
 
@@ -212,6 +302,26 @@ public class CombatEngine {
         }
     }
 
+    /** Người chơi tiến d mét thì mọi zombie trên sân gần lại d mét; lùi thì ngược lại. O(số zombie). */
+    private void movePlayer(CombatEncounter e, long stepMs) {
+        double step = MOVE_SPEED * stepMs / 1000.0;
+        double moved = 0;
+        if (e.getMoveDirection() > 0) {
+            moved = Math.min(step, MAX_ADVANCE - e.getPlayerAdvance());
+            Zombie nearest = nearestAlive(e, Double.MAX_VALUE);
+            if (nearest != null) {
+                moved = Math.min(moved, nearest.getDistanceToPlayer() - MIN_ZOMBIE_GAP);
+            }
+            moved = Math.max(0, moved);
+        } else if (e.getMoveDirection() < 0) {
+            moved = -Math.min(step, e.getPlayerAdvance());
+        }
+        e.setPlayerAdvance(e.getPlayerAdvance() + moved);
+        for (Zombie zombie : e.getActiveZombies()) {
+            zombie.setDistanceToPlayer(zombie.getDistanceToPlayer() - moved);
+        }
+    }
+
     // =====================================================================
     //  Hành động của người chơi
     // =====================================================================
@@ -220,7 +330,7 @@ public class CombatEngine {
         if (e.getShootCooldownMs() > 0 || e.getAmmoCount() <= 0) {
             return;
         }
-        Zombie target = nearestAlive(e, Double.MAX_VALUE);
+        Zombie target = shootTarget(e);
         if (target == null) {
             return;
         }
@@ -235,7 +345,7 @@ public class CombatEngine {
         if (e.getKnifeCooldownMs() > 0) {
             return;
         }
-        Zombie target = nearestAlive(e, KNIFE_RANGE);
+        Zombie target = knifeTarget(e);
         if (target == null) {
             return;
         }
@@ -302,6 +412,30 @@ public class CombatEngine {
     //  Tiện ích nội bộ
     // =====================================================================
 
+    private static Zombie copyOrNull(Zombie zombie) {
+        return zombie == null ? null : zombie.copy();
+    }
+
+    private Zombie shootTarget(CombatEncounter e) {
+        if (!e.isManualAim()) {
+            return nearestAlive(e, Double.MAX_VALUE);
+        }
+        for (Zombie zombie : e.getActiveZombies()) {
+            if (!zombie.isDead() && zombie.getId() == e.getAimedZombieId()) {
+                return zombie;
+            }
+        }
+        return null;
+    }
+
+    private Zombie knifeTarget(CombatEncounter e) {
+        Zombie aimed = shootTarget(e);
+        if (aimed != null && aimed.getDistanceToPlayer() <= KNIFE_RANGE) {
+            return aimed;
+        }
+        return nearestAlive(e, KNIFE_RANGE);
+    }
+
     private Zombie nearestAlive(CombatEncounter e, double maxDistance) {
         Zombie nearest = null;
         for (Zombie zombie : e.getActiveZombies()) {
@@ -342,11 +476,28 @@ public class CombatEngine {
         return new CombatSnapshot(
                 e.getPlayerHp(),
                 e.getActiveZombies(),
+                previewUpcoming(e),
                 e.getRemainingTotalZombies(),
                 noiseSystem.getLevel(e),
                 e.getAmmoCount(),
                 e.isPaused(),
                 e.isFinished(),
                 e.isVictory());
+    }
+
+    /**
+     * Xem trước tối đa UPCOMING_PREVIEW_LIMIT zombie đầu hàng đợi theo thứ tự sẽ xuất hiện.
+     * Chỉ duyệt bằng iterator, không poll nên hàng đợi thật không đổi;
+     * CombatSnapshot sẽ sao chép từng con.
+     */
+    private static List<Zombie> previewUpcoming(CombatEncounter e) {
+        List<Zombie> preview = new ArrayList<>(CombatSnapshot.UPCOMING_PREVIEW_LIMIT);
+        for (Zombie zombie : e.getSpawnQueue()) {
+            if (preview.size() >= CombatSnapshot.UPCOMING_PREVIEW_LIMIT) {
+                break;
+            }
+            preview.add(zombie);
+        }
+        return preview;
     }
 }
